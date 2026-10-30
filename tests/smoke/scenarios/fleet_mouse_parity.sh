@@ -114,6 +114,17 @@ for (let i = 0; i < 20; i++) {
   lines.push(`‖ m-${String(i).padStart(2, "0")}  (open) 1s`);
   lines.push(""); // blank separator (hit-map must NOT skip past it)
 }
+// WG's exported status palette (`GetFleet.tree.palette`). Supplying it keeps
+// the panel in its NORMAL live chrome — header row 0, tree from screen row 1,
+// footer last. WITHOUT it the panel renders the palette-FALLBACK warning row as
+// chrome row 1 (by design: a wrong-coloured panel always says why), which pushes
+// every tree row down one and silently invalidates the screen-row math below.
+const PALETTE = {
+  open: [200, 200, 80],
+  "in-progress": [60, 200, 220],
+  done: [80, 220, 100],
+  failed: [220, 60, 60],
+};
 const snapshot = {
   revision: "rev-mouse",
   unchanged: false,
@@ -123,22 +134,30 @@ const snapshot = {
     id: `m-${String(i).padStart(2, "0")}`, title: `M ${i}`, status: "open", depends_on: [],
   })),
   agents: [],
-  tree: { text: lines.join("\n"), node_lines: nodeLines },
+  tree: { text: lines.join("\n"), node_lines: nodeLines, palette: PALETTE },
 };
 
 const H = 8; // header + 6 content rows + footer
 const tui = { requestRender: () => {}, terminal: { rows: H } };
 let closed = 0;
 const component = new FleetPanelComponent(snapshot, tui, () => { closed++; }, null, {}, undefined);
-component.render(100);
-const driver = makeDriver(component, H);
-
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 
-// (a) A press selects the hit row (rendered line map, including blank rows).
-//     The initially-selected row is m-00 (rendered line 0); press rendered
-//     line 2 (y=3) → m-01 so the release-synthesized click does NOT open
-//     detail (it only clicks-open when the hit row was ALREADY selected).
+// Pin the chrome the screen-row math below depends on, so a future chrome change
+// (an extra row above the tree) fails here with a clear message instead of
+// silently shifting every press onto the neighbouring row.
+const frame = component.render(100);
+assert(frame.length === H, `panel is not full-height: ${frame.length} != ${H}`);
+assert(!frame[0].includes("fallback"), `chrome row 0 is the palette fallback notice: ${frame[0]}`);
+assert(frame[1].includes("m-00"), `content top is not screen row 1: ${JSON.stringify(frame[1])}`);
+const driver = makeDriver(component, H);
+
+// (a) A press selects the hit row (the rendered-line hit map, including blank
+//     rows). The initially-selected row is m-00 at screen row 1; screen row 3
+//     (y=3) is rendered tree line 2 → m-01, so the release-synthesized click
+//     does NOT open detail (it only clicks-open when the hit row was ALREADY
+//     selected). An off-by-one hit map selects m-00 (the blank separator) and
+//     this assertion fails.
 driver.send("press", 3);
 driver.send("release", 3);
 assert(component.selected === "m-01", `press did not select m-01: ${component.selected}`);
@@ -177,11 +196,19 @@ assert(component.isDragging === false, "release did not end the drag");
 const stray = driver.send("drag", 4);
 assert(stray === undefined, "stray drag after release was handled");
 
-// (d) Out-of-content presses are ignored (header row 0, footer row H-1).
+// (d) Out-of-CONTENT presses never reach the tree: the footer row, a negative
+//     row, a past-the-end row and NaN are unhandled. The panel HEADER (row 0) is
+//     chrome too, but it is the panel's own RESIZE grip (`⇕` top edge) — a
+//     handled press that captures for a height gesture and must not select or
+//     pan a tree row.
 const sel = component.selected;
-for (const y of [0, H - 1, -5, 9999, Number.NaN]) {
+for (const y of [H - 1, -5, 9999, Number.NaN]) {
   assert(driver.send("press", y) === undefined, `out-of-content press y=${y} was handled`);
 }
+const grip = driver.send("press", 0);
+assert(grip && grip.capture === true, "press on the header row 0 did not start the resize grip");
+assert(component.isDragging === false, "header press started a tree drag");
+driver.send("release", 0);
 assert(component.selected === sel, "out-of-content press changed the selection");
 assert(component.isDragging === false, "out-of-content press started a drag");
 

@@ -71,10 +71,22 @@ grep -q "get_task_detail" "$plugin/embedded/pi-worksgood/wg-backend.js" || \
     loud_fail "embedded backend lacks the get_task_detail IPC request" "get_task_detail missing from wg-backend.js"
 grep -q "pi-side additions" "$plugin/embedded/pi-worksgood/fleet-panel.js" || \
     loud_fail "embedded panel does not label the pi-side additions" "pi-side additions marker missing"
-# The panel must not re-derive WG's detail: the legacy viz `detailLines` import
-# is gone from the embedded panel artifact.
-if grep -q "detailLines" "$plugin/embedded/pi-worksgood/fleet-panel.js"; then
-    loud_fail "embedded panel still re-derives WG detail client-side" "detailLines referenced in fleet-panel.js"
+# The panel's detail body must be WG's OWN text, never re-derived client-side.
+# Assert the SOURCE, not the absence of an internal field name: the embedded
+# panel carries the WG detail FETCHER, the ambient view WIRES it into the panel
+# (so the shipped surface actually asks WG), and the panel consumes the fetched
+# `detail.text` verbatim. The legacy viz read-model (whose `detailLines`
+# re-implemented the detail in TypeScript) must not be reachable from the panel.
+grep -q "export function makeFleetDetailFetcher" "$plugin/embedded/pi-worksgood/fleet-panel.js" || \
+    loud_fail "embedded panel lacks the WG detail fetcher" "export function makeFleetDetailFetcher missing from fleet-panel.js"
+grep -q "makeFleetDetailFetcher(backend)" "$plugin/embedded/pi-worksgood/fleet-view.js" || \
+    loud_fail "embedded fleet view does not wire WG's detail fetcher into the panel" \
+        "makeFleetDetailFetcher(backend) missing from fleet-view.js (run 'make embed-worksgood-pi')"
+grep -q "detail\.text" "$plugin/embedded/pi-worksgood/fleet-panel.js" || \
+    loud_fail "embedded panel does not render WG's fetched detail text" "detail.text missing from fleet-panel.js"
+if grep -q "viz-readmodel" "$plugin/embedded/pi-worksgood/fleet-panel.js"; then
+    loud_fail "embedded panel still pulls the legacy client-side viz read-model" \
+        "fleet-panel.js references viz-readmodel (the TypeScript detail re-derivation)"
 fi
 
 # ── 3. Scripted human-flow probe against the EMBEDDED component ──────────────
@@ -155,7 +167,12 @@ if (!lines[0].includes("%") || !lines[0].includes("lines")) {
 if (!lines.at(-1).includes("PgUp/PgDn")) {
   throw new Error(`detail footer lacks key hints: ${lines.at(-1)}`);
 }
-const view = component.bodyViewport();
+// The FULL detail view is full-screen and owns its own header (there is no
+// palette-warning chrome row in this presentation — the verbatim check above
+// proves the body starts at row 1), so its scroll window is every rendered row
+// except the header and the footer. Derive it from the RENDERED frame rather
+// than from a panel-internal geometry helper, which describes the TREE view.
+const view = lines.length - 2;
 // PgDn / End / Home clamp the detail scroll.
 component.handleInput("\x1b[6~"); // PageDown
 if (component.scrollOffset <= 0) throw new Error("PageDown did not scroll the detail");
@@ -235,7 +252,10 @@ socket="$project/.wg/service/daemon.sock"
 run_wg show detail-subject >"$scratch/cli_show.txt" 2>/dev/null || \
     loud_fail "wg show detail-subject failed"
 
-read -r -d '' PY_DETAIL <<'PY'
+# The checker lives in a file rather than a `read -r -d ''` heredoc: a bare
+# `read` returns 1 at EOF, which _helpers.sh's ERR trap (rightly) reports as a
+# failed command and aborts the scenario.
+cat >"$scratch/detail_parity.py" <<'PY'
 import json, socket, sys
 
 socket_path, cli_path = sys.argv[1], sys.argv[2]
@@ -290,11 +310,11 @@ if len(wtext.splitlines()) <= len(cli.splitlines()):
 
 print(f"GetTaskDetail ok: {len(cli.splitlines())} lines verbatim; wrapped -> {len(wtext.splitlines())} lines")
 PY
-python3 -c "$PY_DETAIL" "$socket" "$scratch/cli_show.txt" || loud_fail "live GetTaskDetail parity failed"
+python3 "$scratch/detail_parity.py" "$socket" "$scratch/cli_show.txt" || loud_fail "live GetTaskDetail parity failed"
 
 # Read-only proof: the detail read never mutated the graph.
 before="$(run_wg list --json 2>/dev/null | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')"
-python3 -c "$PY_DETAIL" "$socket" "$scratch/cli_show.txt" >/dev/null || loud_fail "second GetTaskDetail parity failed"
+python3 "$scratch/detail_parity.py" "$socket" "$scratch/cli_show.txt" >/dev/null || loud_fail "second GetTaskDetail parity failed"
 after="$(run_wg list --json 2>/dev/null | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))')"
 [ "$before" = "$after" ] || loud_fail "GetTaskDetail mutated the graph: ${before} -> ${after}"
 
@@ -304,11 +324,20 @@ installed_compat="$(run_wg pi-plugin compat-version 2>/dev/null || echo unknown)
 [ "$embedded_compat" = "$installed_compat" ] \
     || loud_fail "compat drift: embedded=$embedded_compat installed wg=$installed_compat"
 
+# Materialize the version-locked cache from THIS binary's embed first (the
+# idempotent ensure primitive). A fresh scratch HOME has no cache yet, and
+# "not materialized" is not drift — but once materialized, a MISMATCH is.
+run_wg pi-plugin install >/tmp/fleet-detail-pi-install.log 2>&1 || \
+    loud_fail "wg pi-plugin install failed" "$(tail -20 /tmp/fleet-detail-pi-install.log)"
+
 status_out="$(run_wg pi-plugin status 2>/dev/null || true)"
 embed_digest="$(printf '%s' "$status_out" | sed -n 's/.*embed digest:[[:space:]]*\(\S*\).*/\1/p' | head -n1)"
 cache_digest="$(printf '%s' "$status_out" | sed -n 's/.*cache digest:[[:space:]]*\(\S*\).*/\1/p' | head -n1)"
-if [ -n "$embed_digest" ] && [ -n "$cache_digest" ] && [ "$embed_digest" != "$cache_digest" ]; then
-    loud_fail "wg pi-plugin status reports embed != cache digests" "embed=$embed_digest cache=$cache_digest"
-fi
+[ -n "$embed_digest" ] || loud_fail "wg pi-plugin status did not report an embed digest" "$status_out"
+[ -n "$cache_digest" ] || loud_fail "wg pi-plugin status did not report a cache digest" "$status_out"
+[ "$embed_digest" = "$cache_digest" ] \
+    || loud_fail "wg pi-plugin status reports embed != cache digests" "embed=$embed_digest cache=$cache_digest"
+printf '%s' "$status_out" | grep -q "cache state: *current" \
+    || loud_fail "wg pi-plugin status does not report a current cache" "$(printf '%s' "$status_out" | grep -i 'cache state' || true)"
 
 echo "PASS: /wg-fleet detail view — WG's own 'wg show' body verbatim, full-screen scrollable, q/Esc/left return, pi-side additions labelled, live GetTaskDetail parity, embed == cache"

@@ -1961,6 +1961,7 @@ name = "fleet_detail_view_parity"
 script = "scenarios/fleet_detail_view_parity.sh"
 owners = [
     "fleet-detail-view",
+    "fix-fleet-smokes-stale-greps",
 ]
 description = "Pins the WG-OWN detail parity of /wg-fleet (fleet-detail-view): the panel's detail view renders WG's OWN `wg show <task>` body verbatim (served by the read-only daemon `GetTaskDetail` request, CLI fallback) instead of a client-side TS approximation, so the completion contract/required checks, lifecycle, runtime and log are WG's; it is full-screen and navigable (PgUp/PgDn/Home/End + arrows, visible position indicator) with the pi-side live-activity + bounded transcript tail APPENDED and LABELLED as additions, and q/Esc/left/Enter return to the tree (never close the panel). Credential-free: builds the worktree `wg` (the change is not in the installed binary), runs the focused plugin unit tests, drives the REAL embedded component (WG text verbatim, scroll clamping, back keys, no fabricated body), and proves end-to-end against a LIVE daemon that `GetTaskDetail` is byte-for-byte the `wg show <task>` output, that a width request word-wraps without dropping bytes, that the read is non-mutating, and that embed == cache."
 timeout_seconds = 600
@@ -1980,6 +1981,7 @@ name = "fleet_mouse_parity"
 script = "scenarios/fleet_mouse_parity.sh"
 owners = [
     "full-mouse-parity",
+    "fix-fleet-smokes-stale-greps",
 ]
 description = "Pins full mouse parity between /wg-fleet and the WG TUI (full-mouse-parity): a press selects the hit tree row from the RENDERED line hit-map (correct at any scroll offset and across collapsed subtrees, including blank/arc rows), a second click on the already-selected row (or a double-click) opens its detail exactly like the TUI's click-selects/inspector-shows model, press-and-drag pans the tree with pi's `{handled, capture, focus}` capture semantics (the pan keeps routing to the panel when the pointer leaves the content area; release ends it), out-of-content presses are ignored, and every handleMouse return is pi's object shape or falsy (never the bare boolean that crashes pi core). Credential-free: runs the focused unit tests, drives the REAL embedded component through pi-tui's exact dispatch + capture loop, then drives a LIVE fullscreen `pi` session with synthetic SGR mouse events and a LIVE `wg tui` reference click."
 timeout_seconds = 360
